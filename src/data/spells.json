@@ -1,12 +1,19 @@
 {
   "staffStrike": { "reach": 62, "arcDegrees": 120, "damage": 1, "cooldown": 0.35, "swingTime": 0.15 },
   "stoneWall": {
-    "width": 90,
-    "thickness": 24,
-    "placeDistance": 50,
+    "stoneRadius": 22,
+    "placeDistance": 58,
+    "launchSpeed": 700,
+    "boulderDamage": 2,
+    "splitDamage": 1,
+    "aimAssistDegrees": 8,
     "cooldown": 2,
-    "launchSpeed": 540,
-    "launchDamage": 2,
-    "aimAssistDegrees": 8
+    "cooldownPerExtraStone": 0.3
+  },
+  "stoneArmour": {
+    "sweepDegrees": 330,
+    "cooldown": 8,
+    "stunRadius": 420,
+    "stunTime": 2
   }
 }

@@ -3,5 +3,5 @@
   "speed": 215,
   "hp": 3,
   "invulnerableTime": 0.8,
-  "dodge": { "speed": 650, "time": 0.2, "cooldown": 1 }
+  "dodge": { "speed": 650, "time": 0.2, "safeTimeAfter": 0.3, "cooldown": 1 }
 }

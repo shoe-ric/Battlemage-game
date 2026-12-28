@@ -2,21 +2,27 @@ import enemyData from '../data/enemies.json';
 import playerData from '../data/player.json';
 import room from '../data/room.json';
 import spells from '../data/spells.json';
-import {
-  angleDifference, angleTo, clamp, distance, distanceToRect, moveAlong, nearestOnRect, pushOutOfRect,
-  type Rect, type Vec,
-} from './geometry';
+import { angleTo, clamp, distance, moveAlong, turnBetween, type Vec } from './geometry';
+
+const STONE_RADIUS = spells.stoneWall.stoneRadius;
+const radians = (degrees: number) => (degrees * Math.PI) / 180;
 
 export type EnemyKind = keyof typeof enemyData;
 
 /** An action's aim in radians, or 'auto' for a quick tap that lets the game choose. */
 export type Aim = number | 'auto';
 
+/** Where a wall begins and how far round the player it goes, in radians. */
+export interface WallShape {
+  start: number;
+  sweep: number;
+}
+
 export interface PlayerInput {
   /** Direction and strength; length is at most 1. */
   move: Vec;
   strike?: Aim;
-  wall?: Aim;
+  wall?: WallShape | 'auto';
   dodge?: Aim;
 }
 
@@ -28,11 +34,17 @@ export interface Player {
   strikeCooldown: number;
   swing: number;
   swingAngle: number;
-  /** Seconds of dash left; nothing can hurt the player until it ends. */
+  /** Seconds of dash left. */
   dash: number;
+  /** Seconds during which shots pass through: the dash and a moment after. */
+  evading: number;
   dashAngle: number;
   dodgeCooldown: number;
   wallCooldown: number;
+  /** What wallCooldown started from, since bigger walls take longer. */
+  wallCooldownTotal: number;
+  /** Stone armour blocks one hit. */
+  armour: boolean;
   invulnerable: number;
 }
 
@@ -46,11 +58,20 @@ export interface Enemy {
   strafeSide: 1 | -1;
   /** Seconds left of the flash after being hurt. */
   hurt: number;
+  stunned: number;
 }
 
-export interface Wall extends Rect {
+/** A standing wall: one stone, or a row of them curving round the player. */
+export interface Wall {
   owner: number;
-  flying: boolean;
+  stones: Vec[];
+}
+
+/** A stone sent flying by a strike. */
+export interface Boulder {
+  pos: Vec;
+  angle: number;
+  damage: number;
 }
 
 export interface Shot {
@@ -63,7 +84,7 @@ export interface Shot {
 
 /** Things that happened this step, for the graphics to react to. */
 export interface GameEvent {
-  type: 'wallBroke' | 'shotBlocked' | 'playerHit' | 'enemyHit' | 'wallLaunched';
+  type: 'boulderBroke' | 'shotBlocked' | 'playerHit' | 'enemyHit' | 'boulderLaunched' | 'armourBroke';
   pos: Vec;
 }
 
@@ -74,6 +95,7 @@ export interface World {
   players: Player[];
   enemies: Enemy[];
   walls: Wall[];
+  boulders: Boulder[];
   shots: Shot[];
   events: GameEvent[];
 }
@@ -92,13 +114,17 @@ export function createWorld(enemyCount = 1): World {
       swing: 0,
       swingAngle: 0,
       dash: 0,
+      evading: 0,
       dashAngle: 0,
       dodgeCooldown: 0,
       wallCooldown: 0,
+      wallCooldownTotal: 1,
+      armour: false,
       invulnerable: 0,
     })),
     enemies: Array.from({ length: enemyCount }, (_, i) => createEnemy(i)),
     walls: [],
+    boulders: [],
     shots: [],
     events: [],
   };
@@ -122,6 +148,7 @@ function createEnemy(index: number): Enemy {
     strafeTimer: stats.strafeTime,
     strafeSide: index % 2 === 0 ? 1 : -1,
     hurt: 0,
+    stunned: 0,
   };
 }
 
@@ -147,7 +174,7 @@ export function stepWorld(world: World, inputs: PlayerInput[], dt: number): void
   });
   for (const enemy of world.enemies) stepEnemy(world, enemy, dt);
   separateEnemies(world);
-  stepWalls(world, dt);
+  stepBoulders(world, dt);
   stepShots(world, dt);
 
   world.enemies = world.enemies.filter((e) => e.hp > 0);
@@ -168,12 +195,14 @@ function stepPlayer(world: World, player: Player, input: PlayerInput, dt: number
 
   player.dodgeCooldown = Math.max(0, player.dodgeCooldown - dt);
   player.dash = Math.max(0, player.dash - dt);
+  player.evading = Math.max(0, player.evading - dt);
 
   const push = Math.min(1, Math.hypot(input.move.x, input.move.y));
   if (push > 0) player.facing = Math.atan2(input.move.y, input.move.x);
 
   if (input.dodge !== undefined && player.dodgeCooldown === 0) {
     player.dash = playerData.dodge.time;
+    player.evading = playerData.dodge.time + playerData.dodge.safeTimeAfter;
     player.dashAngle = input.dodge === 'auto' ? player.facing : input.dodge;
     player.dodgeCooldown = playerData.dodge.cooldown;
   }
@@ -185,47 +214,68 @@ function stepPlayer(world: World, player: Player, input: PlayerInput, dt: number
   }
   player.pos = keepClear(world, player.pos, playerData.radius);
 
-  if (input.wall !== undefined && player.wallCooldown === 0) placeWall(world, player, input.wall);
+  if (input.wall !== undefined && player.wallCooldown === 0) castWall(world, player, input.wall);
   if (input.strike !== undefined && player.strikeCooldown === 0) strike(world, player, input.strike);
 }
 
-/** Where a wall would stand if this player placed it now. */
-export function wallPlacement(player: Player, aim: Aim): Rect {
-  const { width, thickness, placeDistance } = spells.stoneWall;
-  const angle = aim === 'auto' ? player.facing : aim;
-  // Keep the whole wall inside the room, whatever its angle.
-  const c = Math.abs(Math.cos(angle));
-  const s = Math.abs(Math.sin(angle));
-  const halfX = (c * thickness + s * width) / 2;
-  const halfY = (s * thickness + c * width) / 2;
-  const at = moveAlong(player.pos, angle, placeDistance);
-  return {
-    pos: {
-      x: clamp(at.x, halfX, room.width - halfX),
-      y: clamp(at.y, halfY, room.height - halfY),
-    },
-    angle,
-    width,
-    thickness,
-  };
+/** Whether a wall goes far enough round to close up into armour. */
+export const makesArmour = (shape: WallShape | 'auto') =>
+  shape !== 'auto' && Math.abs(shape.sweep) >= radians(spells.stoneArmour.sweepDegrees);
+
+/** Where the stones would stand if this player placed this wall now. */
+export function wallStones(player: Player, shape: WallShape | 'auto'): Vec[] {
+  const { start, sweep } = shape === 'auto' ? { start: player.facing, sweep: 0 } : shape;
+  const { placeDistance } = spells.stoneWall;
+  const extra = Math.round((Math.abs(sweep) * placeDistance) / (STONE_RADIUS * 2));
+  return Array.from({ length: extra + 1 }, (_, i) => {
+    // A lone boulder goes where the thumb ended up.
+    const angle = start + sweep * (extra === 0 ? 1 : i / extra);
+    const at = moveAlong(player.pos, angle, placeDistance);
+    return {
+      x: clamp(at.x, STONE_RADIUS, room.width - STONE_RADIUS),
+      y: clamp(at.y, STONE_RADIUS, room.height - STONE_RADIUS),
+    };
+  });
 }
 
-function placeWall(world: World, player: Player, aim: Aim) {
-  // Each player has one standing wall; a new one replaces it.
-  world.walls = world.walls.filter((w) => w.flying || w.owner !== player.id);
-  world.walls.push({ ...wallPlacement(player, aim), owner: player.id, flying: false });
-  player.wallCooldown = spells.stoneWall.cooldown;
+function castWall(world: World, player: Player, shape: WallShape | 'auto') {
+  if (makesArmour(shape)) {
+    player.armour = true;
+    player.wallCooldown = spells.stoneArmour.cooldown;
+  } else {
+    const { cooldown, cooldownPerExtraStone } = spells.stoneWall;
+    const wall = { owner: player.id, stones: wallStones(player, shape) };
+    // Each player has one standing wall; a new one replaces it.
+    world.walls = world.walls.filter((w) => w.owner !== player.id);
+    world.walls.push(wall);
+    player.wallCooldown = cooldown + cooldownPerExtraStone * (wall.stones.length - 1);
+  }
+  player.wallCooldownTotal = player.wallCooldown;
+}
+
+/** The armour shatters, stunning every enemy around the player. */
+function breakArmour(world: World, player: Player) {
+  const { stunRadius, stunTime } = spells.stoneArmour;
+  player.armour = false;
+  world.events.push({ type: 'armourBroke', pos: { ...player.pos } });
+  for (const enemy of world.enemies) {
+    if (distance(enemy.pos, player.pos) > stunRadius) continue;
+    const { windup } = enemyData[enemy.kind];
+    enemy.stunned = stunTime;
+    // Interrupts a shot in progress; it has to wind up again afterwards.
+    enemy.shotTimer = Math.max(enemy.shotTimer, windup);
+  }
 }
 
 /**
  * Hits the nearest standing wall or enemy in reach, or swings at the air.
- * An aimed strike only hits things on that side, and sends walls that way.
+ * An aimed strike only hits things on that side, and sends a lone boulder that way.
  */
 function strike(world: World, player: Player, aim: Aim) {
   const { reach, arcDegrees, damage, cooldown, swingTime } = spells.staffStrike;
   const inArc = (target: Vec) =>
     aim === 'auto'
-    || angleDifference(angleTo(player.pos, target), aim) <= (arcDegrees * Math.PI) / 360;
+    || Math.abs(turnBetween(angleTo(player.pos, target), aim)) <= radians(arcDegrees / 2);
   player.strikeCooldown = cooldown;
   player.swing = swingTime;
   player.swingAngle = aim === 'auto' ? player.facing : aim;
@@ -233,9 +283,9 @@ function strike(world: World, player: Player, aim: Aim) {
   let nearest = reach;
   let hit: (() => void) | undefined;
   for (const wall of world.walls) {
-    const d = distanceToRect(player.pos, wall);
-    if (wall.flying || d > nearest) continue;
-    if (!inArc(wall.pos) && !inArc(nearestOnRect(player.pos, wall))) continue;
+    const gaps = wall.stones.filter(inArc).map((s) => distance(player.pos, s) - STONE_RADIUS);
+    const d = Math.min(...gaps); // Infinity when no stone is on that side
+    if (d > nearest) continue;
     nearest = d;
     hit = () => launchWall(world, player, wall, aim);
   }
@@ -251,27 +301,41 @@ function strike(world: World, player: Player, aim: Aim) {
   hit?.();
 }
 
+/** Splits a wall into its stones and sends each one flying away from the player. */
 function launchWall(world: World, player: Player, wall: Wall, aim: Aim) {
-  let angle = aim === 'auto' ? angleTo(player.pos, wall.pos) : aim;
-  // A small nudge towards an enemy that is already roughly in line.
-  let bestError = (spells.stoneWall.aimAssistDegrees * Math.PI) / 180;
-  const straight = angle;
+  const { boulderDamage, splitDamage } = spells.stoneWall;
+  const alone = wall.stones.length === 1;
+  world.walls = world.walls.filter((w) => w !== wall);
+  for (const pos of wall.stones) {
+    const away = alone && aim !== 'auto' ? aim : angleTo(player.pos, pos);
+    const angle = assistAim(world, pos, away);
+    world.boulders.push({ pos, angle, damage: alone ? boulderDamage : splitDamage });
+    world.events.push({ type: 'boulderLaunched', pos: { ...pos } });
+    if (alone) player.swingAngle = angle;
+  }
+}
+
+/** Nudges a direction towards an enemy that is already almost in line. */
+function assistAim(world: World, from: Vec, straight: number): number {
+  let bestError = radians(spells.stoneWall.aimAssistDegrees);
+  let angle = straight;
   for (const enemy of world.enemies) {
-    const toEnemy = angleTo(wall.pos, enemy.pos);
-    const error = angleDifference(toEnemy, straight);
+    const toEnemy = angleTo(from, enemy.pos);
+    const error = Math.abs(turnBetween(straight, toEnemy));
     if (error > bestError) continue;
     bestError = error;
     angle = toEnemy;
   }
-  wall.flying = true;
-  wall.angle = angle;
-  player.swingAngle = angle;
-  world.events.push({ type: 'wallLaunched', pos: { ...wall.pos } });
+  return angle;
 }
 
 function stepEnemy(world: World, enemy: Enemy, dt: number) {
   enemy.hurt = Math.max(0, enemy.hurt - dt);
   const stats = enemyData[enemy.kind];
+  if (enemy.stunned > 0) {
+    enemy.stunned = Math.max(0, enemy.stunned - dt);
+    return;
+  }
   const target = world.players
     .filter((p) => p.hp > 0)
     .sort((a, b) => distance(a.pos, enemy.pos) - distance(b.pos, enemy.pos))[0];
@@ -323,20 +387,16 @@ function turnAround(enemy: Enemy) {
   enemy.strafeTimer = enemyData[enemy.kind].strafeTime;
 }
 
-function stepWalls(world: World, dt: number) {
-  const { launchSpeed, launchDamage } = spells.stoneWall;
-  world.walls = world.walls.filter((wall) => {
-    if (!wall.flying) return true;
-    wall.pos = moveAlong(wall.pos, wall.angle, launchSpeed * dt);
-
+function stepBoulders(world: World, dt: number) {
+  world.boulders = world.boulders.filter((boulder) => {
+    boulder.pos = moveAlong(boulder.pos, boulder.angle, spells.stoneWall.launchSpeed * dt);
     const victims = world.enemies.filter(
-      (e) => distanceToRect(e.pos, wall) < enemyData[e.kind].radius,
+      (e) => distance(e.pos, boulder.pos) < enemyData[e.kind].radius + STONE_RADIUS,
     );
-    for (const enemy of victims) hurtEnemy(world, enemy, launchDamage);
+    for (const enemy of victims) hurtEnemy(world, enemy, boulder.damage);
 
-    const front = moveAlong(wall.pos, wall.angle, wall.thickness / 2);
-    if (victims.length === 0 && insideRoom(front)) return true;
-    world.events.push({ type: 'wallBroke', pos: { ...wall.pos } });
+    if (victims.length === 0 && insideRoom(boulder.pos)) return true;
+    world.events.push({ type: 'boulderBroke', pos: { ...boulder.pos } });
     return false;
   });
 }
@@ -346,17 +406,19 @@ function stepShots(world: World, dt: number) {
     shot.pos = moveAlong(shot.pos, shot.angle, shot.speed * dt);
     if (!insideRoom(shot.pos)) return false;
 
-    if (world.walls.some((w) => distanceToRect(shot.pos, w) < shot.radius)) {
+    if (stones(world).some((s) => distance(shot.pos, s) < STONE_RADIUS + shot.radius)) {
       world.events.push({ type: 'shotBlocked', pos: { ...shot.pos } });
       return false;
     }
     const player = world.players.find(
-      (p) => p.hp > 0 && p.dash === 0 && distance(p.pos, shot.pos) < playerData.radius + shot.radius,
+      (p) => p.hp > 0 && p.evading === 0 && distance(p.pos, shot.pos) < playerData.radius + shot.radius,
     );
     if (!player) return true;
-    if (player.invulnerable === 0) {
+    if (player.invulnerable > 0) return false;
+    player.invulnerable = playerData.invulnerableTime;
+    if (player.armour) breakArmour(world, player);
+    else {
       player.hp -= shot.damage;
-      player.invulnerable = playerData.invulnerableTime;
       world.events.push({ type: 'playerHit', pos: { ...player.pos } });
     }
     return false;
@@ -369,12 +431,19 @@ function hurtEnemy(world: World, enemy: Enemy, damage: number) {
   world.events.push({ type: 'enemyHit', pos: { ...enemy.pos } });
 }
 
+/** Every stone that can stop a shot, standing or flying. */
+const stones = (world: World) =>
+  [...world.walls.flatMap((w) => w.stones), ...world.boulders.map((b) => b.pos)];
+
 const insideRoom = (p: Vec) => p.x > 0 && p.y > 0 && p.x < room.width && p.y < room.height;
 
 /** Pushes a circle out of standing walls and back inside the room. */
 function keepClear(world: World, pos: Vec, radius: number): Vec {
   let p = pos;
-  for (const wall of world.walls) if (!wall.flying) p = pushOutOfRect(p, radius, wall);
+  for (const stone of world.walls.flatMap((w) => w.stones)) {
+    const gap = distance(p, stone);
+    if (gap < STONE_RADIUS + radius) p = moveAlong(stone, angleTo(stone, p), STONE_RADIUS + radius);
+  }
   return {
     x: clamp(p.x, radius, room.width - radius),
     y: clamp(p.y, radius, room.height - radius),

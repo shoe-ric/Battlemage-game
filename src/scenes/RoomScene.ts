@@ -7,12 +7,15 @@ import { Controls, JOYSTICK_RADIUS, type Action } from '../input/controls';
 import { measureLayout, type Layout } from '../input/layout';
 import { needsTurning } from '../input/screen';
 import { WinMenu } from '../input/winMenu';
-import { moveAlong, rectCorners, type Vec } from '../logic/geometry';
+import { moveAlong, type Vec } from '../logic/geometry';
 import {
-  createWorld, restartWorld, stepWorld, wallPlacement, type GameEvent, type Player, type World,
+  createWorld, makesArmour, restartWorld, stepWorld, wallStones,
+  type GameEvent, type Player, type World,
 } from '../logic/world';
 
 const STEP = 1 / 60;
+const WAVE_TIME = 0.35;
+const STONE_RADIUS = spells.stoneWall.stoneRadius;
 const COLOUR = {
   floor: 0x2b2f3a, grid: 0x343947, edge: 0x5b6275,
   player: 0x4fd1c5, staff: 0xf6e7c1, enemy: 0xe5565b, warning: 0xffd166,
@@ -35,6 +38,8 @@ export class RoomScene extends Phaser.Scene {
   private controls = new Controls(() => this.layout);
   private leftover = 0;
   private shards: Shard[] = [];
+  /** The shockwave left by breaking armour. */
+  private wave?: { pos: Vec; age: number };
   private winMenu = new WinMenu(
     () => this.restart(this.world.enemyCount),
     () => this.restart(this.world.enemyCount + 1),
@@ -115,9 +120,14 @@ export class RoomScene extends Phaser.Scene {
   }
 
   private react({ type, pos }: GameEvent) {
-    if (type === 'wallBroke') this.burst(pos, COLOUR.stone, 16, 240);
+    if (type === 'boulderBroke') this.burst(pos, COLOUR.stone, 10, 220);
     if (type === 'shotBlocked') this.burst(pos, COLOUR.shot, 6, 130);
-    if (type === 'wallLaunched') this.burst(pos, COLOUR.stone, 5, 110);
+    if (type === 'boulderLaunched') this.burst(pos, COLOUR.stone, 3, 110);
+    if (type === 'armourBroke') {
+      this.burst(pos, COLOUR.stone, 20, 280);
+      this.wave = { pos, age: 0 };
+      this.cameras.main.shake(180, 0.008);
+    }
     if (type === 'playerHit') {
       this.burst(pos, COLOUR.player, 8, 160);
       this.cameras.main.shake(140, 0.006);
@@ -144,11 +154,12 @@ export class RoomScene extends Phaser.Scene {
       shard.life -= seconds;
     }
     this.shards = this.shards.filter((s) => s.life > 0);
+    if (this.wave && (this.wave.age += seconds) > WAVE_TIME) this.wave = undefined;
   }
 
   private drawRoom() {
     const g = this.roomArt.clear();
-    const { players, enemies, walls, shots } = this.world;
+    const { players, enemies, walls, boulders, shots } = this.world;
 
     g.fillStyle(COLOUR.floor).fillRect(0, 0, room.width, room.height);
     g.lineStyle(2, COLOUR.grid);
@@ -158,10 +169,19 @@ export class RoomScene extends Phaser.Scene {
 
     if (this.world.phase === 'playing') this.drawAim(g, players[0]);
 
-    for (const wall of walls) {
-      const corners = rectCorners(wall) as Phaser.Math.Vector2[];
-      g.fillStyle(COLOUR.stone).fillPoints(corners, true);
-      g.lineStyle(4, wall.flying ? COLOUR.staff : COLOUR.stoneEdge).strokePoints(corners, true, true);
+    for (const { stones } of walls) {
+      // An edge drawn first, then the fill on top, joins the stones into one wall.
+      this.drawStones(g, stones, STONE_RADIUS, COLOUR.stoneEdge);
+      this.drawStones(g, stones, STONE_RADIUS - 4, COLOUR.stone);
+    }
+    for (const { pos } of boulders) {
+      this.drawStones(g, [pos], STONE_RADIUS, COLOUR.staff);
+      this.drawStones(g, [pos], STONE_RADIUS - 4, COLOUR.stone);
+    }
+    if (this.wave) {
+      const progress = this.wave.age / WAVE_TIME;
+      g.lineStyle(8, COLOUR.warning, 1 - progress).strokeCircle(
+        this.wave.pos.x, this.wave.pos.y, spells.stoneArmour.stunRadius * progress);
     }
 
     for (const enemy of enemies) {
@@ -172,7 +192,13 @@ export class RoomScene extends Phaser.Scene {
           moveAlong(enemy.pos, enemy.facing + turn, stats.radius * 1.25)) as Phaser.Math.Vector2[],
         true,
       );
-      if (enemy.shotTimer < stats.windup) {
+      if (enemy.stunned > 0) {
+        g.fillStyle(COLOUR.warning);
+        for (let i = 0; i < 3; i++) {
+          const star = moveAlong(enemy.pos, enemy.stunned * 5 + (i * Math.PI * 2) / 3, stats.radius + 8);
+          g.fillCircle(star.x, star.y, 5);
+        }
+      } else if (enemy.shotTimer < stats.windup) {
         const charge = 1 - enemy.shotTimer / stats.windup;
         g.lineStyle(4, COLOUR.warning).strokeCircle(
           enemy.pos.x, enemy.pos.y, stats.radius + 6 + 14 * (1 - charge));
@@ -198,6 +224,10 @@ export class RoomScene extends Phaser.Scene {
       g.fillStyle(COLOUR.player, blink ? 0.35 : 1).fillCircle(x, y, playerData.radius);
       const eye = moveAlong(player.pos, player.facing, playerData.radius * 0.55);
       g.fillStyle(COLOUR.floor).fillCircle(eye.x, eye.y, 4);
+      if (player.armour) this.drawArmour(g, player.pos, 1);
+      if (player.evading > 0) {
+        g.lineStyle(3, COLOUR.ui, 0.8).strokeCircle(x, y, playerData.radius + 5);
+      }
       this.drawHearts(g, player.pos, playerData.radius, player.hp, playerData.hp, COLOUR.player);
     }
 
@@ -209,12 +239,33 @@ export class RoomScene extends Phaser.Scene {
     }
   }
 
+  private drawStones(
+    g: Phaser.GameObjects.Graphics, stones: Vec[], radius: number, colour: number,
+  ) {
+    g.fillStyle(colour).lineStyle(radius * 2, colour);
+    stones.forEach((stone, i) => {
+      g.fillCircle(stone.x, stone.y, radius);
+      if (i > 0) g.lineBetween(stones[i - 1].x, stones[i - 1].y, stone.x, stone.y);
+    });
+  }
+
+  private drawArmour(g: Phaser.GameObjects.Graphics, at: Vec, alpha: number) {
+    g.fillStyle(COLOUR.stone, alpha);
+    for (let i = 0; i < 8; i++) {
+      const plate = moveAlong(at, (i * Math.PI) / 4, playerData.radius + 5);
+      g.fillCircle(plate.x, plate.y, 7);
+    }
+  }
+
   /** Shows what each dragged button will do when let go. */
   private drawAim(g: Phaser.GameObjects.Graphics, player: Player) {
-    const wall = this.controls.held('wall');
+    const wall = this.controls.heldWall();
     if (wall && player.wallCooldown === 0) {
-      const corners = rectCorners(wallPlacement(player, wall.aim)) as Phaser.Math.Vector2[];
-      g.fillStyle(COLOUR.stone, 0.35).fillPoints(corners, true);
+      if (makesArmour(wall)) this.drawArmour(g, player.pos, 0.6);
+      else {
+        g.fillStyle(COLOUR.stone, 0.4);
+        for (const stone of wallStones(player, wall)) g.fillCircle(stone.x, stone.y, STONE_RADIUS);
+      }
     }
     const { x, y } = player.pos;
     const strike = this.controls.held('strike');
@@ -276,7 +327,7 @@ export class RoomScene extends Phaser.Scene {
     };
     const player = players[0];
     button('strike', this.strikeLabel, 0);
-    button('wall', this.wallLabel, player.wallCooldown / spells.stoneWall.cooldown);
+    button('wall', this.wallLabel, player.wallCooldown / player.wallCooldownTotal);
     button('dodge', this.dodgeLabel, player.dodgeCooldown / playerData.dodge.cooldown);
   }
 }
