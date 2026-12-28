@@ -1,10 +1,14 @@
 import type { Vec } from '../logic/geometry';
-import type { PlayerInput } from '../logic/world';
+import type { Aim, PlayerInput } from '../logic/world';
 import type { Button, Layout } from './layout';
 
 export const JOYSTICK_RADIUS = 52;
 const DEAD_ZONE = 0.15;
+const AIM_DISTANCE = 16; // a shorter drag, in CSS pixels, counts as a tap
 const BUTTON_SLOP = 1.3; // thumbs miss, so buttons catch a bit outside their edge
+
+export type Action = 'strike' | 'wall' | 'dodge';
+const ACTIONS: Action[] = ['strike', 'wall', 'dodge'];
 
 const KEYS: Record<string, string> = {
   KeyW: 'up', ArrowUp: 'up',
@@ -13,10 +17,11 @@ const KEYS: Record<string, string> = {
   KeyD: 'right', ArrowRight: 'right',
   Space: 'strike', KeyJ: 'strike',
   KeyE: 'wall', KeyK: 'wall',
+  ShiftLeft: 'dodge', ShiftRight: 'dodge', KeyL: 'dodge',
 };
 
 interface Touch {
-  role: 'move' | 'strike' | 'wall';
+  role: 'move' | Action;
   start: Vec;
   now: Vec;
 }
@@ -26,24 +31,25 @@ export class Controls {
   touchMode = window.matchMedia('(pointer: coarse)').matches;
   private touches = new Map<number, Touch>();
   private keys = new Set<string>();
-  /** Taps shorter than one frame still count. */
-  private tapped = new Set<string>();
+  /** Actions let go of since the last read. */
+  private released: Partial<Record<Action, Aim>> = {};
 
   constructor(private layout: () => Layout) {
     window.addEventListener('pointerdown', (e) => this.down(e));
-    window.addEventListener('pointermove', (e) => {
-      const touch = this.touches.get(e.pointerId);
-      if (touch) touch.now = { x: e.clientX, y: e.clientY };
+    window.addEventListener('pointermove', (e) => this.follow(e));
+    window.addEventListener('pointerup', (e) => {
+      const touch = this.follow(e);
+      if (touch && touch.role !== 'move') this.released[touch.role] = aimOf(touch);
+      this.touches.delete(e.pointerId);
     });
-    const release = (e: PointerEvent) => this.touches.delete(e.pointerId);
-    window.addEventListener('pointerup', release);
-    window.addEventListener('pointercancel', release);
+    window.addEventListener('pointercancel', (e) => this.touches.delete(e.pointerId));
     window.addEventListener('keydown', (e) => {
-      const action = KEYS[e.code];
-      if (!action || e.ctrlKey || e.metaKey || e.altKey) return;
+      const key = KEYS[e.code];
+      if (!key || e.ctrlKey || e.metaKey || e.altKey) return;
       e.preventDefault();
-      if (!e.repeat) this.tapped.add(action);
-      this.keys.add(action);
+      const action = ACTIONS.find((a) => a === key);
+      if (action && !e.repeat) this.released[action] = 'auto';
+      this.keys.add(key);
     });
     window.addEventListener('keyup', (e) => this.keys.delete(KEYS[e.code]));
     window.addEventListener('blur', () => this.clear());
@@ -53,43 +59,49 @@ export class Controls {
   clear() {
     this.touches.clear();
     this.keys.clear();
-    this.tapped.clear();
+    this.released = {};
   }
 
-  /** Reads the current input. Taps are handed out once. */
+  /** Reads the current input. Each action is handed out once. */
   read(): PlayerInput {
-    const input = {
-      move: this.movement(),
-      strike: this.tapped.has('strike') || this.isHeld('strike'),
-      wall: this.tapped.has('wall'),
-    };
-    this.tapped.clear();
+    const input = { move: this.movement(), ...this.released };
+    this.released = {};
     return input;
   }
 
-  isHeld(role: 'strike' | 'wall') {
-    return this.keys.has(role) || [...this.touches.values()].some((t) => t.role === role);
+  /** How far the thumb has dragged a held button, and where it aims. */
+  held(action: Action): { drag: Vec; aim: Aim } | undefined {
+    const touch = this.find(action);
+    return touch && { drag: dragOf(touch), aim: aimOf(touch) };
   }
 
   /** The joystick to draw, if a thumb is down. */
   joystick(): { base: Vec; knob: Vec } | undefined {
-    const touch = [...this.touches.values()].find((t) => t.role === 'move');
+    const touch = this.find('move');
     if (!touch) return undefined;
-    const dx = touch.now.x - touch.start.x;
-    const dy = touch.now.y - touch.start.y;
-    const k = Math.min(1, JOYSTICK_RADIUS / (Math.hypot(dx, dy) || 1));
+    const drag = dragOf(touch);
     return {
       base: touch.start,
-      knob: { x: touch.start.x + dx * k, y: touch.start.y + dy * k },
+      knob: { x: touch.start.x + drag.x, y: touch.start.y + drag.y },
     };
   }
 
+  private find(role: Touch['role']) {
+    return [...this.touches.values()].find((t) => t.role === role);
+  }
+
+  private follow(e: PointerEvent) {
+    const touch = this.touches.get(e.pointerId);
+    if (touch) touch.now = { x: e.clientX, y: e.clientY };
+    return touch;
+  }
+
   private movement(): Vec {
-    const stick = this.joystick();
-    if (stick) {
-      const x = (stick.knob.x - stick.base.x) / JOYSTICK_RADIUS;
-      const y = (stick.knob.y - stick.base.y) / JOYSTICK_RADIUS;
-      return Math.hypot(x, y) < DEAD_ZONE ? { x: 0, y: 0 } : { x, y };
+    const touch = this.find('move');
+    if (touch) {
+      const drag = dragOf(touch);
+      const move = { x: drag.x / JOYSTICK_RADIUS, y: drag.y / JOYSTICK_RADIUS };
+      return Math.hypot(move.x, move.y) < DEAD_ZONE ? { x: 0, y: 0 } : move;
     }
     const axis = (minus: string, plus: string) =>
       Number(this.keys.has(plus)) - Number(this.keys.has(minus));
@@ -100,18 +112,29 @@ export class Controls {
     if (e.pointerType === 'mouse') return;
     this.touchMode = true;
     const at = { x: e.clientX, y: e.clientY };
-    const { width, strike, wall } = this.layout();
-    let role: Touch['role'];
-    if (at.x < width / 2) {
-      if (this.joystick()) return;
-      role = 'move';
-    } else {
+    const layout = this.layout();
+    let role: Touch['role'] = 'move';
+    if (at.x >= layout.width / 2) {
       // How far out from the button's centre, where 1 is its edge.
       const reach = (b: Button) => Math.hypot(at.x - b.x, at.y - b.y) / b.radius;
-      role = reach(strike) <= reach(wall) ? 'strike' : 'wall';
-      if (reach(role === 'strike' ? strike : wall) > BUTTON_SLOP) return;
-      this.tapped.add(role);
+      const nearest = ACTIONS.reduce((a, b) => (reach(layout[b]) < reach(layout[a]) ? b : a));
+      if (reach(layout[nearest]) > BUTTON_SLOP) return;
+      role = nearest;
     }
+    if (this.find(role)) return;
     this.touches.set(e.pointerId, { role, start: at, now: at });
   }
+}
+
+/** Thumb movement since touching down, limited to the joystick's radius. */
+function dragOf({ start, now }: Touch): Vec {
+  const x = now.x - start.x;
+  const y = now.y - start.y;
+  const k = Math.min(1, JOYSTICK_RADIUS / (Math.hypot(x, y) || 1));
+  return { x: x * k, y: y * k };
+}
+
+function aimOf(touch: Touch): Aim {
+  const { x, y } = dragOf(touch);
+  return Math.hypot(x, y) < AIM_DISTANCE ? 'auto' : Math.atan2(y, x);
 }

@@ -31,14 +31,22 @@ function toLocal(p: Vec, r: Rect): Vec {
   return { x: dx * c + dy * s, y: -dx * s + dy * c };
 }
 
-/** Distance from a point to the rectangle; 0 when inside. */
-export function distanceToRect(p: Vec, r: Rect): number {
-  const l = toLocal(p, r);
-  return Math.hypot(
-    Math.max(0, Math.abs(l.x) - r.thickness / 2),
-    Math.max(0, Math.abs(l.y) - r.width / 2),
-  );
+function toWorld(l: Vec, r: Rect): Vec {
+  const c = Math.cos(r.angle);
+  const s = Math.sin(r.angle);
+  return { x: r.pos.x + l.x * c - l.y * s, y: r.pos.y + l.x * s + l.y * c };
 }
+
+/** The point of the rectangle closest to p; p itself when inside. */
+export function nearestOnRect(p: Vec, r: Rect): Vec {
+  const l = toLocal(p, r);
+  const hx = r.thickness / 2;
+  const hy = r.width / 2;
+  return toWorld({ x: clamp(l.x, -hx, hx), y: clamp(l.y, -hy, hy) }, r);
+}
+
+/** Distance from a point to the rectangle; 0 when inside. */
+export const distanceToRect = (p: Vec, r: Rect) => distance(p, nearestOnRect(p, r));
 
 /** Where a circle must move to stop overlapping the rectangle. */
 export function pushOutOfRect(p: Vec, radius: number, r: Rect): Vec {
@@ -58,18 +66,11 @@ export function pushOutOfRect(p: Vec, radius: number, r: Rect): Vec {
   } else {
     out = { x: l.x, y: (l.y > 0 ? 1 : -1) * (hy + radius) };
   }
-  const c = Math.cos(r.angle);
-  const s = Math.sin(r.angle);
-  return { x: r.pos.x + out.x * c - out.y * s, y: r.pos.y + out.x * s + out.y * c };
+  return toWorld(out, r);
 }
 
 export function rectCorners(r: Rect): Vec[] {
-  const c = Math.cos(r.angle);
-  const s = Math.sin(r.angle);
   const hx = r.thickness / 2;
   const hy = r.width / 2;
-  return [[-hx, -hy], [hx, -hy], [hx, hy], [-hx, hy]].map(([x, y]) => ({
-    x: r.pos.x + x * c - y * s,
-    y: r.pos.y + x * s + y * c,
-  }));
+  return [[-hx, -hy], [hx, -hy], [hx, hy], [-hx, hy]].map(([x, y]) => toWorld({ x, y }, r));
 }

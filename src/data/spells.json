@@ -1,5 +1,5 @@
 {
-  "staffStrike": { "reach": 62, "damage": 1, "cooldown": 0.35, "swingTime": 0.15 },
+  "staffStrike": { "reach": 62, "arcDegrees": 120, "damage": 1, "cooldown": 0.35, "swingTime": 0.15 },
   "stoneWall": {
     "width": 90,
     "thickness": 24,
@@ -7,6 +7,6 @@
     "cooldown": 2,
     "launchSpeed": 540,
     "launchDamage": 2,
-    "aimAssistDegrees": 25
+    "aimAssistDegrees": 8
   }
 }

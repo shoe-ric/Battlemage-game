@@ -1,7 +1,9 @@
 {
-  "width": 960,
-  "height": 540,
-  "playerStarts": [{ "x": 200, "y": 270 }],
-  "enemies": [{ "kind": "shooter", "x": 740, "y": 270 }],
+  "width": 1200,
+  "height": 675,
+  "playerStarts": [{ "x": 250, "y": 337.5 }],
+  "enemyKind": "shooter",
+  "enemySpawn": { "x": 900, "y": 337.5, "rows": 5, "rowGap": 115, "columns": 3, "columnGap": 90 },
+  "firstShotStagger": 0.4,
   "restartDelay": 1.8
 }

@@ -3,11 +3,14 @@ import enemyData from '../data/enemies.json';
 import playerData from '../data/player.json';
 import room from '../data/room.json';
 import spells from '../data/spells.json';
-import { Controls, JOYSTICK_RADIUS } from '../input/controls';
-import { measureLayout, type Button, type Layout } from '../input/layout';
+import { Controls, JOYSTICK_RADIUS, type Action } from '../input/controls';
+import { measureLayout, type Layout } from '../input/layout';
 import { needsTurning } from '../input/screen';
+import { WinMenu } from '../input/winMenu';
 import { moveAlong, rectCorners, type Vec } from '../logic/geometry';
-import { createWorld, stepWorld, type GameEvent, type World } from '../logic/world';
+import {
+  createWorld, restartWorld, stepWorld, wallPlacement, type GameEvent, type Player, type World,
+} from '../logic/world';
 
 const STEP = 1 / 60;
 const COLOUR = {
@@ -32,7 +35,10 @@ export class RoomScene extends Phaser.Scene {
   private controls = new Controls(() => this.layout);
   private leftover = 0;
   private shards: Shard[] = [];
-  private enemyFlash = 0;
+  private winMenu = new WinMenu(
+    () => this.restart(this.world.enemyCount),
+    () => this.restart(this.world.enemyCount + 1),
+  );
 
   private roomArt!: Phaser.GameObjects.Graphics;
   private ui!: Phaser.GameObjects.Graphics;
@@ -40,6 +46,7 @@ export class RoomScene extends Phaser.Scene {
   private hint!: Phaser.GameObjects.Text;
   private strikeLabel!: Phaser.GameObjects.Text;
   private wallLabel!: Phaser.GameObjects.Text;
+  private dodgeLabel!: Phaser.GameObjects.Text;
 
   constructor() {
     super('room');
@@ -52,9 +59,10 @@ export class RoomScene extends Phaser.Scene {
       this.add.text(0, 0, text, { fontFamily: 'system-ui, sans-serif', color: '#ffffff' })
         .setOrigin(0.5);
     this.banner = label('').setFontStyle('bold');
-    this.hint = label('WASD move  ·  Space strike  ·  E wall').setAlpha(0.6);
+    this.hint = label('WASD move  ·  Space strike  ·  E wall  ·  Shift dodge').setAlpha(0.6);
     this.strikeLabel = label('Strike');
     this.wallLabel = label('Wall');
+    this.dodgeLabel = label('Dodge');
 
     this.arrange();
     this.scale.on(Phaser.Scale.Events.RESIZE, () => this.arrange());
@@ -78,6 +86,12 @@ export class RoomScene extends Phaser.Scene {
     this.drawUi();
   }
 
+  private restart(enemyCount: number) {
+    this.winMenu.hide();
+    this.controls.clear();
+    restartWorld(this.world, enemyCount);
+  }
+
   /** Fits the room to the screen. Everything is drawn in real device pixels. */
   private arrange() {
     this.layout = measureLayout();
@@ -97,6 +111,7 @@ export class RoomScene extends Phaser.Scene {
     put(this.hint, left + (room.width * fit) / 2, top + room.height * fit - 20, 15);
     put(this.strikeLabel, this.layout.strike.x, this.layout.strike.y, 17);
     put(this.wallLabel, this.layout.wall.x, this.layout.wall.y, 15);
+    put(this.dodgeLabel, this.layout.dodge.x, this.layout.dodge.y, 15);
   }
 
   private react({ type, pos }: GameEvent) {
@@ -107,10 +122,7 @@ export class RoomScene extends Phaser.Scene {
       this.burst(pos, COLOUR.player, 8, 160);
       this.cameras.main.shake(140, 0.006);
     }
-    if (type === 'enemyHit') {
-      this.burst(pos, COLOUR.enemy, 8, 160);
-      this.enemyFlash = 0.12;
-    }
+    if (type === 'enemyHit') this.burst(pos, COLOUR.enemy, 8, 160);
   }
 
   private burst(pos: Vec, colour: number, count: number, speed: number) {
@@ -127,7 +139,6 @@ export class RoomScene extends Phaser.Scene {
   }
 
   private moveShards(seconds: number) {
-    this.enemyFlash = Math.max(0, this.enemyFlash - seconds);
     for (const shard of this.shards) {
       shard.pos = moveAlong(shard.pos, shard.angle, shard.speed * seconds);
       shard.life -= seconds;
@@ -145,6 +156,8 @@ export class RoomScene extends Phaser.Scene {
     for (let y = 60; y < room.height; y += 60) g.lineBetween(0, y, room.width, y);
     g.lineStyle(6, COLOUR.edge).strokeRect(3, 3, room.width - 6, room.height - 6);
 
+    if (this.world.phase === 'playing') this.drawAim(g, players[0]);
+
     for (const wall of walls) {
       const corners = rectCorners(wall) as Phaser.Math.Vector2[];
       g.fillStyle(COLOUR.stone).fillPoints(corners, true);
@@ -153,7 +166,7 @@ export class RoomScene extends Phaser.Scene {
 
     for (const enemy of enemies) {
       const stats = enemyData[enemy.kind];
-      g.fillStyle(this.enemyFlash > 0 ? 0xffffff : COLOUR.enemy);
+      g.fillStyle(enemy.hurt > 0 ? 0xffffff : COLOUR.enemy);
       g.fillPoints(
         [0, 2.4, -2.4].map((turn) =>
           moveAlong(enemy.pos, enemy.facing + turn, stats.radius * 1.25)) as Phaser.Math.Vector2[],
@@ -173,7 +186,13 @@ export class RoomScene extends Phaser.Scene {
       const blink = player.invulnerable > 0 && Math.floor(player.invulnerable * 12) % 2 === 0;
       // The staff sweeps across the front of the player during a strike.
       const swing = player.swing / spells.staffStrike.swingTime;
-      const staff = player.facing + (swing > 0 ? (0.5 - swing) * 2 : 0.6);
+      const staff = swing > 0 ? player.swingAngle + (0.5 - swing) * 2 : player.facing + 0.6;
+      if (player.dash > 0) {
+        for (const [back, alpha] of [[48, 0.15], [24, 0.3]]) {
+          const ghost = moveAlong(player.pos, player.dashAngle, -back);
+          g.fillStyle(COLOUR.player, alpha).fillCircle(ghost.x, ghost.y, playerData.radius);
+        }
+      }
       const tip = moveAlong(player.pos, staff, swing > 0 ? spells.staffStrike.reach : 34);
       g.lineStyle(6, COLOUR.staff).lineBetween(x, y, tip.x, tip.y);
       g.fillStyle(COLOUR.player, blink ? 0.35 : 1).fillCircle(x, y, playerData.radius);
@@ -190,6 +209,30 @@ export class RoomScene extends Phaser.Scene {
     }
   }
 
+  /** Shows what each dragged button will do when let go. */
+  private drawAim(g: Phaser.GameObjects.Graphics, player: Player) {
+    const wall = this.controls.held('wall');
+    if (wall && player.wallCooldown === 0) {
+      const corners = rectCorners(wallPlacement(player, wall.aim)) as Phaser.Math.Vector2[];
+      g.fillStyle(COLOUR.stone, 0.35).fillPoints(corners, true);
+    }
+    const { x, y } = player.pos;
+    const strike = this.controls.held('strike');
+    if (strike && strike.aim !== 'auto') {
+      const { reach, arcDegrees } = spells.staffStrike;
+      const half = (arcDegrees * Math.PI) / 360;
+      g.fillStyle(COLOUR.staff, 0.2)
+        .slice(x, y, reach + playerData.radius, strike.aim - half, strike.aim + half).fillPath();
+    }
+    const dodge = this.controls.held('dodge');
+    if (dodge && dodge.aim !== 'auto') {
+      const { speed, time } = playerData.dodge;
+      const end = moveAlong(player.pos, dodge.aim, speed * time);
+      g.lineStyle(4, COLOUR.player, 0.4).lineBetween(x, y, end.x, end.y);
+      g.strokeCircle(end.x, end.y, playerData.radius);
+    }
+  }
+
   private drawHearts(
     g: Phaser.GameObjects.Graphics, at: Vec, radius: number, hp: number, max: number, colour: number,
   ) {
@@ -202,12 +245,14 @@ export class RoomScene extends Phaser.Scene {
   private drawUi() {
     const g = this.ui.clear();
     const { phase, players } = this.world;
+    if (phase === 'won') this.winMenu.show(this.world.enemyCount);
     this.banner.setText({ playing: '', won: 'You win!', lost: 'Defeated' }[phase]);
 
     const touch = this.controls.touchMode;
     this.hint.setVisible(!touch);
     this.strikeLabel.setVisible(touch);
     this.wallLabel.setVisible(touch);
+    this.dodgeLabel.setVisible(touch);
     if (!touch) return;
 
     const stick = this.controls.joystick();
@@ -215,17 +260,23 @@ export class RoomScene extends Phaser.Scene {
       g.fillStyle(COLOUR.ui, 0.12).fillCircle(stick.base.x, stick.base.y, JOYSTICK_RADIUS);
       g.fillStyle(COLOUR.ui, 0.4).fillCircle(stick.knob.x, stick.knob.y, 24);
     }
-    const button = (b: Button, held: boolean, waiting: number) => {
-      g.fillStyle(COLOUR.ui, held ? 0.4 : 0.16).fillCircle(b.x, b.y, b.radius);
+    const button = (action: Action, label: Phaser.GameObjects.Text, waiting: number) => {
+      const b = this.layout[action];
+      const held = this.controls.held(action);
+      label.setAlpha(waiting > 0 ? 0.4 : 1);
+      g.fillStyle(COLOUR.ui, held ? 0.3 : 0.16).fillCircle(b.x, b.y, b.radius);
+      if (held && held.aim !== 'auto') {
+        g.fillStyle(COLOUR.ui, 0.5).fillCircle(b.x + held.drag.x, b.y + held.drag.y, 18);
+      }
       g.lineStyle(3, COLOUR.ui, waiting > 0 ? 0.2 : 0.7).strokeCircle(b.x, b.y, b.radius);
       if (waiting <= 0) return;
       const start = -Math.PI / 2;
       g.lineStyle(4, COLOUR.stone).beginPath();
       g.arc(b.x, b.y, b.radius, start, start + (1 - waiting) * Math.PI * 2).strokePath();
     };
-    const wait = players[0].wallCooldown / spells.stoneWall.cooldown;
-    button(this.layout.strike, this.controls.isHeld('strike'), 0);
-    button(this.layout.wall, this.controls.isHeld('wall'), wait);
-    this.wallLabel.setAlpha(wait > 0 ? 0.4 : 1);
+    const player = players[0];
+    button('strike', this.strikeLabel, 0);
+    button('wall', this.wallLabel, player.wallCooldown / spells.stoneWall.cooldown);
+    button('dodge', this.dodgeLabel, player.dodgeCooldown / playerData.dodge.cooldown);
   }
 }

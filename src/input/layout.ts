@@ -12,6 +12,7 @@ export interface Layout {
   safe: { left: number; right: number; top: number; bottom: number };
   strike: Button;
   wall: Button;
+  dodge: Button;
 }
 
 export function measureLayout(): Layout {
@@ -29,6 +30,7 @@ export function measureLayout(): Layout {
     height,
     safe,
     strike: { x: right - 66, y: bottom - 66, radius: 46 },
-    wall: { x: right - 162, y: bottom - 54, radius: 36 },
+    wall: { x: right - 164, y: bottom - 52, radius: 36 },
+    dodge: { x: right - 54, y: bottom - 162, radius: 36 },
   };
 }
