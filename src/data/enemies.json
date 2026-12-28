@@ -1,0 +1,14 @@
+{
+  "shooter": {
+    "radius": 20,
+    "speed": 95,
+    "hp": 5,
+    "minRange": 250,
+    "maxRange": 380,
+    "strafeTime": 2.2,
+    "firstShotDelay": 1.2,
+    "shotInterval": 1.5,
+    "windup": 0.45,
+    "shot": { "radius": 9, "speed": 210, "damage": 1 }
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "width": 960,
+  "height": 540,
+  "playerStarts": [{ "x": 200, "y": 270 }],
+  "enemies": [{ "kind": "shooter", "x": 740, "y": 270 }],
+  "restartDelay": 1.8
+}
