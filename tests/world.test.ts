@@ -113,12 +113,12 @@ it('keeps everyone inside the room under random play', () => {
   let seed = 1;
   const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
   const maybe = () => (random() < 0.05 ? random() * 7 : undefined);
-  const wall = () => (random() < 0.05 ? { start: random() * 7, sweep: random() * 12 - 6 } : undefined);
+  const swipe = () => (random() < 0.05 ? { start: random() * 7, sweep: random() * 12 - 6 } : undefined);
   let move = { x: 0, y: 0 };
   for (let i = 0; i < 60 * 300; i++) {
     if (world.phase === 'won') restartWorld(world, 6);
     if (i % 20 === 0) move = { x: random() * 2 - 1, y: random() * 2 - 1 };
-    once(world, { move, strike: maybe(), wall: wall(), dodge: maybe() });
+    once(world, { move, strike: swipe(), wall: swipe(), dodge: maybe() });
     for (const { pos } of [...world.players, ...world.enemies]) {
       expect(pos.x >= 0 && pos.x <= room.width && pos.y >= 0 && pos.y <= room.height).toBe(true);
     }
@@ -138,14 +138,14 @@ describe('aiming', () => {
   it('launches the wall the way the strike was dragged', () => {
     const world = quiet();
     once(world, { wall: { start: up, sweep: 0 } });
-    once(world, { strike: up + 0.5 });
+    once(world, { strike: { start: up + 0.5, sweep: 0 } });
     expect(world.boulders[0].angle).toBeCloseTo(up + 0.5);
   });
 
   it('does not hit things on the other side', () => {
     const world = quiet();
     once(world, { wall: { start: up, sweep: 0 } });
-    once(world, { strike: -up });
+    once(world, { strike: { start: -up, sweep: 0 } });
     expect(world.walls).toHaveLength(1);
   });
 });
@@ -214,16 +214,27 @@ describe('curved wall', () => {
     }
   });
 
-  it('splits into one boulder per stone, flying outwards', () => {
+  it.each<[string, PlayerInput['strike'], number]>([
+    ['tapped', 'auto', Math.PI],
+    ['struck straight', { start: 3, sweep: 0 }, 3],
+  ])('splits into one boulder per stone, all flying the same way when %s', (_, strike, way) => {
     const world = quiet();
     once(world, { wall: { start: Math.PI / 2, sweep: Math.PI } });
-    once(world, { strike: 'auto' });
+    once(world, { strike });
     expect(world.walls).toHaveLength(0);
     expect(world.boulders).toHaveLength(5);
-    const reach = () => world.boulders.map((b) => Math.hypot(b.pos.x - START.x, b.pos.y - START.y));
-    const before = reach();
-    run(world, 0.1);
-    reach().forEach((d, i) => expect(d).toBeGreaterThan(before[i] + 40));
+    for (const b of world.boulders) expect(b.angle).toBeCloseTo(way);
+  });
+
+  it('always leaves a gap wide enough to walk out of', () => {
+    const almost = ((spells.stoneArmour.sweepDegrees - 0.5) * Math.PI) / 180;
+    const world = quiet();
+    once(world, { wall: { start: 0, sweep: almost } });
+    expect(world.walls).toHaveLength(1);
+    const out = almost / 2 + Math.PI;
+    run(world, 1, { move: { x: Math.cos(out), y: Math.sin(out) } });
+    const { x, y } = world.players[0].pos;
+    expect(Math.hypot(x - START.x, y - START.y)).toBeGreaterThan(120);
   });
 
   it('leaves no gap for shots', () => {
@@ -280,3 +291,58 @@ it.each([[0.25, playerData.hp], [0.6, playerData.hp - 1]])(
     once(world, {});
     expect(world.players[0].hp).toBe(hp);
   });
+
+describe('swiped strikes', () => {
+  const HALF = Math.PI / 2;
+  // Swiping from behind (left), over the top, to the right.
+  const overTop = { start: -HALF, sweep: HALF };
+  const enemyAt = (angle: number, away = 100) => {
+    const world = quiet();
+    world.enemies[0].pos = {
+      x: START.x + Math.cos(angle) * away, y: START.y + Math.sin(angle) * away,
+    };
+    return world;
+  };
+  const damageTo = (angle: number, swipe: { start: number; sweep: number }) => {
+    const world = enemyAt(angle);
+    once(world, { strike: swipe });
+    return enemyData.shooter.hp - world.enemies[0].hp;
+  };
+
+  it('a crescent covers behind, the swiped side and the front, but not the other side', () => {
+    expect([Math.PI + 0.1, -HALF, 0, 0.6].map((a) => damageTo(a, overTop))).toEqual([1, 1, 1, 1]);
+    expect(damageTo(HALF, overTop)).toBe(0);
+    // Swiped the other way round, ending at the same front, it covers the other side.
+    const underneath = { start: HALF, sweep: -HALF };
+    expect(damageTo(HALF, underneath)).toBe(1);
+    expect(damageTo(-HALF, underneath)).toBe(0);
+  });
+
+  it('a crescent sends every stone of a wall to the front', () => {
+    const world = quiet();
+    world.enemies[0].pos = { x: START.x, y: 40 };
+    once(world, { wall: { start: -2.5, sweep: 3 } });
+    once(world, { strike: overTop });
+    expect(world.boulders.length).toBeGreaterThan(3);
+    for (const b of world.boulders) expect(b.angle).toBeCloseTo(0);
+  });
+
+  it('more than half a circle hits all round and stuns briefly', () => {
+    for (const angle of [0, 1.5, 3, 4.5]) {
+      const world = enemyAt(angle);
+      once(world, { strike: { start: 0, sweep: Math.PI + 0.1 } });
+      expect(world.enemies[0].hp).toBe(enemyData.shooter.hp - 1);
+      expect(world.enemies[0].stunned).toBeGreaterThan(0);
+      run(world, spells.staffStrike.spin.stunTime + 0.1);
+      expect(world.enemies[0].stunned).toBe(0);
+    }
+  });
+
+  it('a spin sends stones outwards', () => {
+    const world = quiet();
+    once(world, { wall: { start: HALF, sweep: Math.PI } });
+    once(world, { strike: { start: 0, sweep: 4 } });
+    const spread = world.boulders.map((b) => b.angle);
+    expect(new Set(spread.map((a) => a.toFixed(2))).size).toBe(5);
+  });
+});

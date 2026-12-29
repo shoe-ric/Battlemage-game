@@ -9,8 +9,8 @@ import { needsTurning } from '../input/screen';
 import { WinMenu } from '../input/winMenu';
 import { moveAlong, type Vec } from '../logic/geometry';
 import {
-  createWorld, makesArmour, restartWorld, stepWorld, wallStones,
-  type GameEvent, type Player, type World,
+  createWorld, makesArmour, readStrike, restartWorld, stepWorld, wallStones,
+  type GameEvent, type Player, type Strike, type World,
 } from '../logic/world';
 
 const STEP = 1 / 60;
@@ -211,15 +211,20 @@ export class RoomScene extends Phaser.Scene {
       const { x, y } = player.pos;
       const blink = player.invulnerable > 0 && Math.floor(player.invulnerable * 12) % 2 === 0;
       // The staff sweeps across the front of the player during a strike.
-      const swing = player.swing / spells.staffStrike.swingTime;
-      const staff = swing > 0 ? player.swingAngle + (0.5 - swing) * 2 : player.facing + 0.6;
+      const { lastStrike } = player;
+      const { straight, crescent, spin } = spells.staffStrike;
+      const { swingTime } = { auto: straight, straight, crescent, spin }[lastStrike.kind];
+      const swinging = player.swing > 0;
+      const progress = 1 - player.swing / swingTime;
+      if (swinging) this.drawStrikeArea(g, player.pos, lastStrike, progress, 0.35);
+      const staff = swinging ? lastStrike.from + lastStrike.sweep * progress : player.facing + 0.6;
       if (player.dash > 0) {
         for (const [back, alpha] of [[48, 0.15], [24, 0.3]]) {
           const ghost = moveAlong(player.pos, player.dashAngle, -back);
           g.fillStyle(COLOUR.player, alpha).fillCircle(ghost.x, ghost.y, playerData.radius);
         }
       }
-      const tip = moveAlong(player.pos, staff, swing > 0 ? spells.staffStrike.reach : 34);
+      const tip = moveAlong(player.pos, staff, swinging ? lastStrike.reach : 34);
       g.lineStyle(6, COLOUR.staff).lineBetween(x, y, tip.x, tip.y);
       g.fillStyle(COLOUR.player, blink ? 0.35 : 1).fillCircle(x, y, playerData.radius);
       const eye = moveAlong(player.pos, player.facing, playerData.radius * 0.55);
@@ -249,6 +254,16 @@ export class RoomScene extends Phaser.Scene {
     });
   }
 
+  /** The area a strike hits. progress is how much of the swing has happened. */
+  private drawStrikeArea(
+    g: Phaser.GameObjects.Graphics, at: Vec, strike: Strike, progress: number, alpha: number,
+  ) {
+    const steps = 24;
+    const edge = Array.from({ length: steps + 1 }, (_, i) =>
+      moveAlong(at, strike.from + (strike.sweep * progress * i) / steps, strike.reach));
+    g.fillStyle(COLOUR.staff, alpha).fillPoints([at, ...edge] as Phaser.Math.Vector2[], true);
+  }
+
   private drawArmour(g: Phaser.GameObjects.Graphics, at: Vec, alpha: number) {
     g.fillStyle(COLOUR.stone, alpha);
     for (let i = 0; i < 8; i++) {
@@ -259,7 +274,7 @@ export class RoomScene extends Phaser.Scene {
 
   /** Shows what each dragged button will do when let go. */
   private drawAim(g: Phaser.GameObjects.Graphics, player: Player) {
-    const wall = this.controls.heldWall();
+    const wall = this.controls.heldSwipe('wall');
     if (wall && player.wallCooldown === 0) {
       if (makesArmour(wall)) this.drawArmour(g, player.pos, 0.6);
       else {
@@ -268,12 +283,20 @@ export class RoomScene extends Phaser.Scene {
       }
     }
     const { x, y } = player.pos;
-    const strike = this.controls.held('strike');
-    if (strike && strike.aim !== 'auto') {
-      const { reach, arcDegrees } = spells.staffStrike;
-      const half = (arcDegrees * Math.PI) / 360;
-      g.fillStyle(COLOUR.staff, 0.2)
-        .slice(x, y, reach + playerData.radius, strike.aim - half, strike.aim + half).fillPath();
+    const swipe = this.controls.heldSwipe('strike');
+    if (swipe && swipe !== 'auto') {
+      const strike = readStrike(swipe, player.facing);
+      this.drawStrikeArea(g, player.pos, strike, 1, 0.2);
+      if (strike.kind === 'crescent') {
+        // Points the way that struck walls will fly.
+        const base = moveAlong(player.pos, strike.front, strike.reach + 12);
+        const tip = moveAlong(base, strike.front, 26);
+        g.fillStyle(COLOUR.staff, 0.7).fillPoints([
+          tip,
+          moveAlong(base, strike.front + Math.PI / 2, 14),
+          moveAlong(base, strike.front - Math.PI / 2, 14),
+        ] as Phaser.Math.Vector2[], true);
+      }
     }
     const dodge = this.controls.held('dodge');
     if (dodge && dodge.aim !== 'auto') {
@@ -326,7 +349,7 @@ export class RoomScene extends Phaser.Scene {
       g.arc(b.x, b.y, b.radius, start, start + (1 - waiting) * Math.PI * 2).strokePath();
     };
     const player = players[0];
-    button('strike', this.strikeLabel, 0);
+    button('strike', this.strikeLabel, player.strikeCooldown / player.strikeCooldownTotal);
     button('wall', this.wallLabel, player.wallCooldown / player.wallCooldownTotal);
     button('dodge', this.dodgeLabel, player.dodgeCooldown / playerData.dodge.cooldown);
   }

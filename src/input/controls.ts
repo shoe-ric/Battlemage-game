@@ -1,5 +1,5 @@
 import { clamp, turnBetween, type Vec } from '../logic/geometry';
-import type { Aim, PlayerInput, WallShape } from '../logic/world';
+import type { Aim, PlayerInput, Swipe } from '../logic/world';
 import type { Button, Layout } from './layout';
 
 export const JOYSTICK_RADIUS = 52;
@@ -25,7 +25,7 @@ interface Touch {
   start: Vec;
   now: Vec;
   /** The path round the button: where the drag began and how far it has turned. */
-  shape?: WallShape;
+  swipe?: Swipe;
 }
 
 /** Turns touches and keys into a PlayerInput. Knows nothing about Phaser. */
@@ -41,8 +41,8 @@ export class Controls {
     window.addEventListener('pointermove', (e) => this.follow(e));
     window.addEventListener('pointerup', (e) => {
       const touch = this.follow(e);
-      if (touch?.role === 'wall') this.released.wall = touch.shape ?? 'auto';
-      else if (touch && touch.role !== 'move') this.released[touch.role] = aimOf(touch);
+      if (touch?.role === 'dodge') this.released.dodge = aimOf(touch);
+      else if (touch && touch.role !== 'move') this.released[touch.role] = touch.swipe ?? 'auto';
       this.touches.delete(e.pointerId);
     });
     window.addEventListener('pointercancel', (e) => this.touches.delete(e.pointerId));
@@ -78,10 +78,10 @@ export class Controls {
     return touch && { drag: dragOf(touch), aim: aimOf(touch) };
   }
 
-  /** The wall being drawn by a held button. */
-  heldWall(): WallShape | 'auto' | undefined {
-    const touch = this.find('wall');
-    return touch && (touch.shape ?? 'auto');
+  /** The path drawn so far round a held button. */
+  heldSwipe(action: Action): Swipe | 'auto' | undefined {
+    const touch = this.find(action);
+    return touch && (touch.swipe ?? 'auto');
   }
 
   /** The joystick to draw, if a thumb is down. */
@@ -106,7 +106,7 @@ export class Controls {
     const steps = e.getCoalescedEvents?.() ?? [];
     for (const { clientX, clientY } of [...steps, e]) {
       touch.now = { x: clientX, y: clientY };
-      trackShape(touch);
+      trackSwipe(touch);
     }
     return touch;
   }
@@ -149,14 +149,14 @@ function dragOf({ start, now }: Touch): Vec {
   return { x: x * k, y: y * k };
 }
 
-/** Follows the thumb round the button, so sliding back shortens the wall again. */
-function trackShape(touch: Touch) {
+/** Follows the thumb round the button, so sliding back undoes it. */
+function trackSwipe(touch: Touch) {
   const angle = aimOf(touch);
   if (angle === 'auto') return;
-  if (!touch.shape) touch.shape = { start: angle, sweep: 0 };
-  const { start, sweep } = touch.shape;
+  if (!touch.swipe) touch.swipe = { start: angle, sweep: 0 };
+  const { start, sweep } = touch.swipe;
   const turned = sweep + turnBetween(start + sweep, angle);
-  touch.shape = { start, sweep: clamp(turned, -2 * Math.PI, 2 * Math.PI) };
+  touch.swipe = { start, sweep: clamp(turned, -2 * Math.PI, 2 * Math.PI) };
 }
 
 function aimOf(touch: Touch): Aim {

@@ -1,5 +1,11 @@
 {
-  "staffStrike": { "reach": 62, "arcDegrees": 120, "damage": 1, "cooldown": 0.35, "swingTime": 0.15 },
+  "staffStrike": {
+    "straight": { "reach": 62, "arcDegrees": 120, "damage": 1, "cooldown": 0.35, "swingTime": 0.15 },
+    "crescent": { "reach": 95, "pastFrontDegrees": 45, "damage": 1, "cooldown": 0.5, "swingTime": 0.2 },
+    "spin": { "reach": 95, "damage": 1, "stunTime": 0.8, "cooldown": 1, "swingTime": 0.3 },
+    "crescentFromDegrees": 25,
+    "spinFromDegrees": 180
+  },
   "stoneWall": {
     "stoneRadius": 22,
     "placeDistance": 58,
@@ -11,7 +17,7 @@
     "cooldownPerExtraStone": 0.3
   },
   "stoneArmour": {
-    "sweepDegrees": 330,
+    "sweepDegrees": 270,
     "cooldown": 8,
     "stunRadius": 420,
     "stunTime": 2

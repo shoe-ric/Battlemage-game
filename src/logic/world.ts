@@ -12,8 +12,8 @@ export type EnemyKind = keyof typeof enemyData;
 /** An action's aim in radians, or 'auto' for a quick tap that lets the game choose. */
 export type Aim = number | 'auto';
 
-/** Where a wall begins and how far round the player it goes, in radians. */
-export interface WallShape {
+/** A thumb's path round a button: where it began and how far it turned, in radians. */
+export interface Swipe {
   start: number;
   sweep: number;
 }
@@ -21,8 +21,8 @@ export interface WallShape {
 export interface PlayerInput {
   /** Direction and strength; length is at most 1. */
   move: Vec;
-  strike?: Aim;
-  wall?: WallShape | 'auto';
+  strike?: Swipe | 'auto';
+  wall?: Swipe | 'auto';
   dodge?: Aim;
 }
 
@@ -32,8 +32,10 @@ export interface Player {
   facing: number;
   hp: number;
   strikeCooldown: number;
+  strikeCooldownTotal: number;
+  /** The last strike and the seconds left of its swing, for drawing. */
   swing: number;
-  swingAngle: number;
+  lastStrike: Strike;
   /** Seconds of dash left. */
   dash: number;
   /** Seconds during which shots pass through: the dash and a moment after. */
@@ -59,6 +61,16 @@ export interface Enemy {
   /** Seconds left of the flash after being hurt. */
   hurt: number;
   stunned: number;
+}
+
+export interface Strike {
+  kind: 'auto' | 'straight' | 'crescent' | 'spin';
+  /** The way the strike faces, and sends walls. */
+  front: number;
+  /** The swing runs from here, by this much. Together they are the area it hits. */
+  from: number;
+  sweep: number;
+  reach: number;
 }
 
 /** A standing wall: one stone, or a row of them curving round the player. */
@@ -111,8 +123,9 @@ export function createWorld(enemyCount = 1): World {
       facing: 0,
       hp: playerData.hp,
       strikeCooldown: 0,
+      strikeCooldownTotal: 1,
       swing: 0,
-      swingAngle: 0,
+      lastStrike: readStrike('auto', 0),
       dash: 0,
       evading: 0,
       dashAngle: 0,
@@ -219,11 +232,11 @@ function stepPlayer(world: World, player: Player, input: PlayerInput, dt: number
 }
 
 /** Whether a wall goes far enough round to close up into armour. */
-export const makesArmour = (shape: WallShape | 'auto') =>
+export const makesArmour = (shape: Swipe | 'auto') =>
   shape !== 'auto' && Math.abs(shape.sweep) >= radians(spells.stoneArmour.sweepDegrees);
 
 /** Where the stones would stand if this player placed this wall now. */
-export function wallStones(player: Player, shape: WallShape | 'auto'): Vec[] {
+export function wallStones(player: Player, shape: Swipe | 'auto'): Vec[] {
   const { start, sweep } = shape === 'auto' ? { start: player.facing, sweep: 0 } : shape;
   const { placeDistance } = spells.stoneWall;
   const extra = Math.round((Math.abs(sweep) * placeDistance) / (STONE_RADIUS * 2));
@@ -238,7 +251,7 @@ export function wallStones(player: Player, shape: WallShape | 'auto'): Vec[] {
   });
 }
 
-function castWall(world: World, player: Player, shape: WallShape | 'auto') {
+function castWall(world: World, player: Player, shape: Swipe | 'auto') {
   if (makesArmour(shape)) {
     player.armour = true;
     player.wallCooldown = spells.stoneArmour.cooldown;
@@ -260,58 +273,97 @@ function breakArmour(world: World, player: Player) {
   world.events.push({ type: 'armourBroke', pos: { ...player.pos } });
   for (const enemy of world.enemies) {
     if (distance(enemy.pos, player.pos) > stunRadius) continue;
-    const { windup } = enemyData[enemy.kind];
-    enemy.stunned = stunTime;
-    // Interrupts a shot in progress; it has to wind up again afterwards.
-    enemy.shotTimer = Math.max(enemy.shotTimer, windup);
+    stunEnemy(enemy, stunTime);
   }
 }
+
+function stunEnemy(enemy: Enemy, time: number) {
+  enemy.stunned = Math.max(enemy.stunned, time);
+  // Interrupts a shot in progress; it has to wind up again afterwards.
+  enemy.shotTimer = Math.max(enemy.shotTimer, enemyData[enemy.kind].windup);
+}
+
+/** Works out which strike a swipe makes. facing is used by a plain tap. */
+export function readStrike(swipe: Swipe | 'auto', facing: number): Strike {
+  const { straight, crescent, spin, crescentFromDegrees, spinFromDegrees } = spells.staffStrike;
+  const front = swipe === 'auto' ? facing : swipe.start + swipe.sweep;
+  const turned = swipe === 'auto' ? 0 : Math.abs(swipe.sweep);
+  const side = swipe !== 'auto' && swipe.sweep < 0 ? -1 : 1;
+
+  if (turned > radians(spinFromDegrees)) {
+    return { kind: 'spin', front, from: front, sweep: side * Math.PI * 2, reach: spin.reach };
+  }
+  if (turned >= radians(crescentFromDegrees)) {
+    // Starts directly behind and comes round the side the thumb went, past the front.
+    const sweep = side * (Math.PI + radians(crescent.pastFrontDegrees));
+    return { kind: 'crescent', front, from: front - side * Math.PI, sweep, reach: crescent.reach };
+  }
+  const arc = radians(straight.arcDegrees);
+  return {
+    kind: swipe === 'auto' ? 'auto' : 'straight',
+    front, from: front - arc / 2, sweep: arc, reach: straight.reach,
+  };
+}
+
+function strike(world: World, player: Player, swipe: Swipe | 'auto') {
+  const { straight, crescent, spin } = spells.staffStrike;
+  const made = readStrike(swipe, player.facing);
+  const stats = { auto: straight, straight, crescent, spin }[made.kind];
+  player.strikeCooldown = player.strikeCooldownTotal = stats.cooldown;
+  player.swing = stats.swingTime;
+  player.lastStrike = made;
+
+  const inReach = (target: Vec, radius: number) =>
+    distance(player.pos, target) - radius <= made.reach
+    && (made.kind === 'auto' || made.kind === 'spin'
+      || Math.abs(turnBetween(made.from + made.sweep / 2, angleTo(player.pos, target)))
+        <= Math.abs(made.sweep) / 2);
+
+  let walls = world.walls.filter((w) => w.stones.some((s) => inReach(s, STONE_RADIUS)));
+  let enemies = world.enemies.filter((e) => inReach(e.pos, enemyData[e.kind].radius));
+
+  if (made.kind === 'auto' || made.kind === 'straight') {
+    // The small strikes hit only the nearest thing.
+    const wallGap = (w: Wall) =>
+      Math.min(...w.stones.map((s) => distance(player.pos, s))) - STONE_RADIUS;
+    const enemyGap = (e: Enemy) => distance(player.pos, e.pos) - enemyData[e.kind].radius;
+    walls = walls.sort((a, b) => wallGap(a) - wallGap(b)).slice(0, 1);
+    enemies = enemies.sort((a, b) => enemyGap(a) - enemyGap(b)).slice(0, 1);
+    if (walls[0] && enemies[0]) {
+      if (enemyGap(enemies[0]) <= wallGap(walls[0])) walls = [];
+      else enemies = [];
+    }
+  }
+
+  const target = enemies[0]?.pos ?? (walls[0] && middleStone(walls[0]));
+  if (made.kind === 'auto' && target) {
+    // Show the swing going to what it hit.
+    player.lastStrike = readStrike({ start: angleTo(player.pos, target), sweep: 0 }, 0);
+  }
+  for (const wall of walls) launchWall(world, player, wall, made);
+  for (const enemy of enemies) {
+    hurtEnemy(world, enemy, stats.damage);
+    if (made.kind === 'spin') stunEnemy(enemy, spin.stunTime);
+  }
+}
+
+const middleStone = (wall: Wall) => wall.stones[Math.floor(wall.stones.length / 2)];
 
 /**
- * Hits the nearest standing wall or enemy in reach, or swings at the air.
- * An aimed strike only hits things on that side, and sends a lone boulder that way.
+ * Splits a wall into its stones and sends them flying: outwards for a spin,
+ * otherwise all the same way, so the volley goes where the player expects.
  */
-function strike(world: World, player: Player, aim: Aim) {
-  const { reach, arcDegrees, damage, cooldown, swingTime } = spells.staffStrike;
-  const inArc = (target: Vec) =>
-    aim === 'auto'
-    || Math.abs(turnBetween(angleTo(player.pos, target), aim)) <= radians(arcDegrees / 2);
-  player.strikeCooldown = cooldown;
-  player.swing = swingTime;
-  player.swingAngle = aim === 'auto' ? player.facing : aim;
-
-  let nearest = reach;
-  let hit: (() => void) | undefined;
-  for (const wall of world.walls) {
-    const gaps = wall.stones.filter(inArc).map((s) => distance(player.pos, s) - STONE_RADIUS);
-    const d = Math.min(...gaps); // Infinity when no stone is on that side
-    if (d > nearest) continue;
-    nearest = d;
-    hit = () => launchWall(world, player, wall, aim);
-  }
-  for (const enemy of world.enemies) {
-    const d = distance(player.pos, enemy.pos) - enemyData[enemy.kind].radius;
-    if (d > nearest || !inArc(enemy.pos)) continue;
-    nearest = d;
-    hit = () => {
-      player.swingAngle = angleTo(player.pos, enemy.pos);
-      hurtEnemy(world, enemy, damage);
-    };
-  }
-  hit?.();
-}
-
-/** Splits a wall into its stones and sends each one flying away from the player. */
-function launchWall(world: World, player: Player, wall: Wall, aim: Aim) {
+function launchWall(world: World, player: Player, wall: Wall, made: Strike) {
   const { boulderDamage, splitDamage } = spells.stoneWall;
-  const alone = wall.stones.length === 1;
+  const middle = middleStone(wall);
+  const front = made.kind === 'auto' ? angleTo(player.pos, middle) : made.front;
+  const together = assistAim(world, middle, front);
+  const damage = wall.stones.length === 1 ? boulderDamage : splitDamage;
   world.walls = world.walls.filter((w) => w !== wall);
   for (const pos of wall.stones) {
-    const away = alone && aim !== 'auto' ? aim : angleTo(player.pos, pos);
-    const angle = assistAim(world, pos, away);
-    world.boulders.push({ pos, angle, damage: alone ? boulderDamage : splitDamage });
+    const angle = made.kind === 'spin' ? angleTo(player.pos, pos) : together;
+    world.boulders.push({ pos, angle, damage });
     world.events.push({ type: 'boulderLaunched', pos: { ...pos } });
-    if (alone) player.swingAngle = angle;
   }
 }
 
