@@ -7,8 +7,8 @@ const DEAD_ZONE = 0.15;
 const AIM_DISTANCE = 16; // a shorter drag, in CSS pixels, counts as a tap
 const BUTTON_SLOP = 1.3; // thumbs miss, so buttons catch a bit outside their edge
 
-export type Action = 'strike' | 'wall' | 'dodge';
-const ACTIONS: Action[] = ['strike', 'wall', 'dodge'];
+export type Action = 'strike' | 'wall' | 'dodge' | 'rocks';
+const ACTIONS: Action[] = ['strike', 'wall', 'dodge', 'rocks'];
 
 const KEYS: Record<string, string> = {
   KeyW: 'up', ArrowUp: 'up',
@@ -17,6 +17,7 @@ const KEYS: Record<string, string> = {
   KeyD: 'right', ArrowRight: 'right',
   Space: 'strike', KeyJ: 'strike',
   KeyE: 'wall', KeyK: 'wall',
+  KeyQ: 'rocks', KeyI: 'rocks',
   ShiftLeft: 'dodge', ShiftRight: 'dodge', KeyL: 'dodge',
 };
 
@@ -42,6 +43,7 @@ export class Controls {
     window.addEventListener('pointerup', (e) => {
       const touch = this.follow(e);
       if (touch?.role === 'dodge') this.released.dodge = aimOf(touch);
+      else if (touch?.role === 'rocks') this.released.rocks = pathEnd(touch);
       else if (touch && touch.role !== 'move') this.released[touch.role] = touch.swipe ?? 'auto';
       this.touches.delete(e.pointerId);
     });
@@ -67,7 +69,10 @@ export class Controls {
 
   /** Reads the current input. Each action is handed out once. */
   read(): PlayerInput {
-    const input = { move: this.movement(), ...this.released };
+    // Rocks appear during the drag, so they are sent before the thumb lifts.
+    const dragging = this.find('rocks');
+    const rocks = dragging?.swipe && pathEnd(dragging);
+    const input = { move: this.movement(), rocks, ...this.released };
     this.released = {};
     return input;
   }
@@ -157,6 +162,12 @@ function trackSwipe(touch: Touch) {
   const { start, sweep } = touch.swipe;
   const turned = sweep + turnBetween(start + sweep, angle);
   touch.swipe = { start, sweep: clamp(turned, -2 * Math.PI, 2 * Math.PI) };
+}
+
+/** Like aimOf, but remembers the last direction if the thumb crosses the middle. */
+function pathEnd(touch: Touch): Aim {
+  const aim = aimOf(touch);
+  return aim === 'auto' && touch.swipe ? touch.swipe.start + touch.swipe.sweep : aim;
 }
 
 function aimOf(touch: Touch): Aim {

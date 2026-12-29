@@ -13,6 +13,7 @@ export interface Layout {
   strike: Button;
   wall: Button;
   dodge: Button;
+  rocks: Button;
 }
 
 export function measureLayout(): Layout {
@@ -32,5 +33,6 @@ export function measureLayout(): Layout {
     strike: { x: right - 66, y: bottom - 66, radius: 46 },
     wall: { x: right - 176, y: bottom - 72, radius: 36 },
     dodge: { x: right - 54, y: bottom - 162, radius: 36 },
+    rocks: { x: right - 150, y: bottom - 166, radius: 36 },
   };
 }

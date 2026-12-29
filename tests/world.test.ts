@@ -118,7 +118,7 @@ it('keeps everyone inside the room under random play', () => {
   for (let i = 0; i < 60 * 300; i++) {
     if (world.phase === 'won') restartWorld(world, 6);
     if (i % 20 === 0) move = { x: random() * 2 - 1, y: random() * 2 - 1 };
-    once(world, { move, strike: swipe(), wall: swipe(), dodge: maybe() });
+    once(world, { move, strike: swipe(), wall: swipe(), dodge: maybe(), rocks: i % 100 < 40 ? i / 9 : undefined });
     for (const { pos } of [...world.players, ...world.enemies]) {
       expect(pos.x >= 0 && pos.x <= room.width && pos.y >= 0 && pos.y <= room.height).toBe(true);
     }
@@ -318,13 +318,16 @@ describe('swiped strikes', () => {
     expect(damageTo(-HALF, underneath)).toBe(0);
   });
 
-  it('a crescent sends every stone of a wall to the front', () => {
+  it('a crescent scatters the stones of a wall evenly round the front', () => {
     const world = quiet();
     world.enemies[0].pos = { x: START.x, y: 40 };
     once(world, { wall: { start: -2.5, sweep: 3 } });
     once(world, { strike: overTop });
-    expect(world.boulders.length).toBeGreaterThan(3);
-    for (const b of world.boulders) expect(b.angle).toBeCloseTo(0);
+    const angles = world.boulders.map((b) => b.angle);
+    expect(angles).toHaveLength(5);
+    expect(angles[2]).toBeCloseTo(0);
+    const step = (spells.staffStrike.crescent.scatterDegrees * Math.PI) / 180;
+    for (let k = 1; k < 5; k++) expect(angles[k] - angles[k - 1]).toBeCloseTo(step);
   });
 
   it('more than half a circle hits all round and stuns briefly', () => {
@@ -344,5 +347,64 @@ describe('swiped strikes', () => {
     once(world, { strike: { start: 0, sweep: 4 } });
     const spread = world.boulders.map((b) => b.angle);
     expect(new Set(spread.map((a) => a.toFixed(2))).size).toBe(5);
+  });
+});
+
+describe('rocks', () => {
+  const rocks = (world: World) => world.walls.filter((w) => w.kind === 'rock');
+  /** Drags from one angle to another over some steps, then lets go. */
+  const drag = (world: World, from: number, to: number, steps: number) => {
+    for (let i = 0; i <= steps; i++) once(world, { rocks: from + ((to - from) * i) / steps });
+    once(world, {});
+  };
+
+  it('appear during the drag, not after it', () => {
+    const world = quiet();
+    once(world, { rocks: 0 });
+    expect(rocks(world)).toHaveLength(1);
+    for (let a = 0; a < 1; a += 0.1) once(world, { rocks: a });
+    expect(rocks(world)).toHaveLength(2);
+  });
+
+  it('stop at five however far the drag goes, even when it is very fast', () => {
+    for (const steps of [4, 200]) {
+      const world = quiet();
+      drag(world, 0, 6, steps);
+      expect(rocks(world)).toHaveLength(spells.rocks.max);
+    }
+  });
+
+  it('recharge by how many were made, then replace the oldest', () => {
+    const world = quiet();
+    drag(world, 0, 6, 60);
+    const first = rocks(world)[0];
+    run(world, spells.rocks.cooldownPerRock * 5 - 0.2);
+    drag(world, 5, 5, 1);
+    expect(rocks(world)).toContain(first);
+    run(world, 0.3);
+    drag(world, 4.7, 4.7, 1);
+    expect(rocks(world)).toHaveLength(5);
+    expect(rocks(world)).not.toContain(first);
+  });
+
+  it('a tap launches one, a crescent launches all it reaches', () => {
+    const world = quiet();
+    drag(world, -Math.PI, 0, 60);
+    const made = rocks(world).length;
+    once(world, { strike: 'auto' });
+    expect(world.boulders).toHaveLength(1);
+    expect(rocks(world)).toHaveLength(made - 1);
+    run(world, 0.5);
+    world.boulders = [];
+    once(world, { strike: { start: -Math.PI / 2, sweep: Math.PI / 2 } });
+    expect(world.boulders).toHaveLength(made - 1);
+    expect(rocks(world)).toHaveLength(0);
+  });
+
+  it('do not replace a standing wall, or the other way round', () => {
+    const world = quiet();
+    drag(world, 2, 2, 1);
+    once(world, { wall: { start: 0, sweep: 0 } });
+    expect(world.walls.map((w) => w.kind)).toEqual(['rock', 'wall']);
   });
 });

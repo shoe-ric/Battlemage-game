@@ -52,6 +52,7 @@ export class RoomScene extends Phaser.Scene {
   private strikeLabel!: Phaser.GameObjects.Text;
   private wallLabel!: Phaser.GameObjects.Text;
   private dodgeLabel!: Phaser.GameObjects.Text;
+  private rocksLabel!: Phaser.GameObjects.Text;
 
   constructor() {
     super('room');
@@ -64,10 +65,11 @@ export class RoomScene extends Phaser.Scene {
       this.add.text(0, 0, text, { fontFamily: 'system-ui, sans-serif', color: '#ffffff' })
         .setOrigin(0.5);
     this.banner = label('').setFontStyle('bold');
-    this.hint = label('WASD move  ·  Space strike  ·  E wall  ·  Shift dodge').setAlpha(0.6);
+    this.hint = label('WASD move  ·  Space strike  ·  E wall  ·  Q rock  ·  Shift dodge').setAlpha(0.6);
     this.strikeLabel = label('Strike');
     this.wallLabel = label('Wall');
     this.dodgeLabel = label('Dodge');
+    this.rocksLabel = label('Rocks');
 
     this.arrange();
     this.scale.on(Phaser.Scale.Events.RESIZE, () => this.arrange());
@@ -117,6 +119,7 @@ export class RoomScene extends Phaser.Scene {
     put(this.strikeLabel, this.layout.strike.x, this.layout.strike.y, 17);
     put(this.wallLabel, this.layout.wall.x, this.layout.wall.y, 15);
     put(this.dodgeLabel, this.layout.dodge.x, this.layout.dodge.y, 15);
+    put(this.rocksLabel, this.layout.rocks.x, this.layout.rocks.y, 15);
   }
 
   private react({ type, pos }: GameEvent) {
@@ -327,6 +330,7 @@ export class RoomScene extends Phaser.Scene {
     this.strikeLabel.setVisible(touch);
     this.wallLabel.setVisible(touch);
     this.dodgeLabel.setVisible(touch);
+    this.rocksLabel.setVisible(touch);
     if (!touch) return;
 
     const stick = this.controls.joystick();
@@ -351,6 +355,7 @@ export class RoomScene extends Phaser.Scene {
     const player = players[0];
     button('strike', this.strikeLabel, player.strikeCooldown / player.strikeCooldownTotal);
     button('wall', this.wallLabel, player.wallCooldown / player.wallCooldownTotal);
+    button('rocks', this.rocksLabel, player.rocksCooldown / player.rocksCooldownTotal);
     button('dodge', this.dodgeLabel, player.dodgeCooldown / playerData.dodge.cooldown);
   }
 }

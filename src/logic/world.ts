@@ -24,6 +24,8 @@ export interface PlayerInput {
   strike?: Swipe | 'auto';
   wall?: Swipe | 'auto';
   dodge?: Aim;
+  /** Sent every step while the thumb is down: rocks appear as it moves. */
+  rocks?: Aim;
 }
 
 export interface Player {
@@ -45,6 +47,11 @@ export interface Player {
   wallCooldown: number;
   /** What wallCooldown started from, since bigger walls take longer. */
   wallCooldownTotal: number;
+  rocksCooldown: number;
+  rocksCooldownTotal: number;
+  /** Rocks made by the drag in progress, and where it last pointed. */
+  rocksMade: number;
+  rocksAim?: number;
   /** Stone armour blocks one hit. */
   armour: boolean;
   invulnerable: number;
@@ -76,6 +83,8 @@ export interface Strike {
 /** A standing wall: one stone, or a row of them curving round the player. */
 export interface Wall {
   owner: number;
+  /** Rocks are loose single stones, kept separately from the player's one wall. */
+  kind: 'wall' | 'rock';
   stones: Vec[];
 }
 
@@ -132,6 +141,10 @@ export function createWorld(enemyCount = 1): World {
       dodgeCooldown: 0,
       wallCooldown: 0,
       wallCooldownTotal: 1,
+      rocksCooldown: 0,
+      rocksCooldownTotal: 1,
+      rocksMade: 0,
+      rocksAim: undefined,
       armour: false,
       invulnerable: 0,
     })),
@@ -207,6 +220,7 @@ function stepPlayer(world: World, player: Player, input: PlayerInput, dt: number
   player.invulnerable = Math.max(0, player.invulnerable - dt);
 
   player.dodgeCooldown = Math.max(0, player.dodgeCooldown - dt);
+  player.rocksCooldown = Math.max(0, player.rocksCooldown - dt);
   player.dash = Math.max(0, player.dash - dt);
   player.evading = Math.max(0, player.evading - dt);
 
@@ -228,6 +242,7 @@ function stepPlayer(world: World, player: Player, input: PlayerInput, dt: number
   player.pos = keepClear(world, player.pos, playerData.radius);
 
   if (input.wall !== undefined && player.wallCooldown === 0) castWall(world, player, input.wall);
+  dragRocks(world, player, input.rocks);
   if (input.strike !== undefined && player.strikeCooldown === 0) strike(world, player, input.strike);
 }
 
@@ -257,13 +272,44 @@ function castWall(world: World, player: Player, shape: Swipe | 'auto') {
     player.wallCooldown = spells.stoneArmour.cooldown;
   } else {
     const { cooldown, cooldownPerExtraStone } = spells.stoneWall;
-    const wall = { owner: player.id, stones: wallStones(player, shape) };
+    const wall: Wall = { owner: player.id, kind: 'wall', stones: wallStones(player, shape) };
     // Each player has one standing wall; a new one replaces it.
-    world.walls = world.walls.filter((w) => w.owner !== player.id);
+    world.walls = world.walls.filter((w) => w.owner !== player.id || w.kind === 'rock');
     world.walls.push(wall);
     player.wallCooldown = cooldown + cooldownPerExtraStone * (wall.stones.length - 1);
   }
   player.wallCooldownTotal = player.wallCooldown;
+}
+
+/** Drops rocks round the player along the thumb's path, up to a few per drag. */
+function dragRocks(world: World, player: Player, aim: Aim | undefined) {
+  const { max, cooldownPerRock } = spells.rocks;
+  if (aim === undefined) {
+    // The thumb has lifted: recharge for as many rocks as it made.
+    if (player.rocksMade > 0) {
+      player.rocksCooldown = player.rocksCooldownTotal = cooldownPerRock * player.rocksMade;
+    }
+    player.rocksMade = 0;
+    player.rocksAim = undefined;
+    return;
+  }
+  if (player.rocksCooldown > 0) return;
+
+  const target = aim === 'auto' ? player.facing : aim;
+  const from = player.rocksAim ?? target;
+  const turn = turnBetween(from, target);
+  // Small steps, so a fast swipe does not skip places.
+  const steps = Math.max(1, Math.ceil(Math.abs(turn) / radians(5)));
+  for (let i = 1; i <= steps && player.rocksMade < max; i++) {
+    const [at] = wallStones(player, { start: from + (turn * i) / steps, sweep: 0 });
+    const own = world.walls.filter((w) => w.kind === 'rock' && w.owner === player.id);
+    if (own.some((w) => distance(w.stones[0], at) < STONE_RADIUS * 2)) continue;
+    // Over the limit, the oldest rock makes way.
+    if (own.length >= max) world.walls = world.walls.filter((w) => w !== own[0]);
+    world.walls.push({ owner: player.id, kind: 'rock', stones: [at] });
+    player.rocksMade++;
+  }
+  player.rocksAim = target;
 }
 
 /** The armour shatters, stunning every enemy around the player. */
@@ -313,11 +359,14 @@ function strike(world: World, player: Player, swipe: Swipe | 'auto') {
   player.swing = stats.swingTime;
   player.lastStrike = made;
 
-  const inReach = (target: Vec, radius: number) =>
-    distance(player.pos, target) - radius <= made.reach
-    && (made.kind === 'auto' || made.kind === 'spin'
-      || Math.abs(turnBetween(made.from + made.sweep / 2, angleTo(player.pos, target)))
-        <= Math.abs(made.sweep) / 2);
+  // Anything the area touches counts, not just what has its centre inside.
+  const inReach = (target: Vec, radius: number) => {
+    const away = distance(player.pos, target);
+    if (away - radius > made.reach) return false;
+    if (made.kind === 'auto' || made.kind === 'spin' || away <= radius) return true;
+    const off = Math.abs(turnBetween(made.from + made.sweep / 2, angleTo(player.pos, target)));
+    return off <= Math.abs(made.sweep) / 2 + Math.asin(radius / away);
+  };
 
   let walls = world.walls.filter((w) => w.stones.some((s) => inReach(s, STONE_RADIUS)));
   let enemies = world.enemies.filter((e) => inReach(e.pos, enemyData[e.kind].radius));
@@ -340,7 +389,7 @@ function strike(world: World, player: Player, swipe: Swipe | 'auto') {
     // Show the swing going to what it hit.
     player.lastStrike = readStrike({ start: angleTo(player.pos, target), sweep: 0 }, 0);
   }
-  for (const wall of walls) launchWall(world, player, wall, made);
+  launchWalls(world, player, walls, made);
   for (const enemy of enemies) {
     hurtEnemy(world, enemy, stats.damage);
     if (made.kind === 'spin') stunEnemy(enemy, spin.stunTime);
@@ -350,21 +399,38 @@ function strike(world: World, player: Player, swipe: Swipe | 'auto') {
 const middleStone = (wall: Wall) => wall.stones[Math.floor(wall.stones.length / 2)];
 
 /**
- * Splits a wall into its stones and sends them flying: outwards for a spin,
- * otherwise all the same way, so the volley goes where the player expects.
+ * Splits walls into their stones and sends them flying. A spin sends them
+ * outwards, a crescent fans them out round its front, and the small strikes
+ * send them all the same way.
  */
-function launchWall(world: World, player: Player, wall: Wall, made: Strike) {
+function launchWalls(world: World, player: Player, walls: Wall[], made: Strike) {
+  if (walls.length === 0) return;
   const { boulderDamage, splitDamage } = spells.stoneWall;
-  const middle = middleStone(wall);
-  const front = made.kind === 'auto' ? angleTo(player.pos, middle) : made.front;
-  const together = assistAim(world, middle, front);
-  const damage = wall.stones.length === 1 ? boulderDamage : splitDamage;
-  world.walls = world.walls.filter((w) => w !== wall);
-  for (const pos of wall.stones) {
-    const angle = made.kind === 'spin' ? angleTo(player.pos, pos) : together;
+  const front = made.kind === 'auto' ? angleTo(player.pos, middleStone(walls[0])) : made.front;
+  const aimed = assistAim(world, middleStone(walls[0]), front);
+
+  // Ordered from one side of the front to the other, so fanned paths do not cross.
+  const sideways = ({ x, y }: Vec) =>
+    (y - player.pos.y) * Math.cos(front) - (x - player.pos.x) * Math.sin(front);
+  const launched = walls
+    .flatMap(({ kind, stones }) => {
+      const damage = kind === 'rock' ? spells.rocks.damage
+        : stones.length === 1 ? boulderDamage : splitDamage;
+      return stones.map((pos) => ({ pos, damage }));
+    })
+    .sort((a, b) => sideways(a.pos) - sideways(b.pos));
+
+  world.walls = world.walls.filter((w) => !walls.includes(w));
+  launched.forEach(({ pos, damage }, i) => {
+    let angle = aimed;
+    if (made.kind === 'spin') angle = angleTo(player.pos, pos);
+    if (made.kind === 'crescent') {
+      const { scatterDegrees } = spells.staffStrike.crescent;
+      angle += radians(scatterDegrees) * (i - (launched.length - 1) / 2);
+    }
     world.boulders.push({ pos, angle, damage });
     world.events.push({ type: 'boulderLaunched', pos: { ...pos } });
-  }
+  });
 }
 
 /** Nudges a direction towards an enemy that is already almost in line. */
